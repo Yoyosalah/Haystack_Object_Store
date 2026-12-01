@@ -9,3 +9,6 @@ venv/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+
+result.json
