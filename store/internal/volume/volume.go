@@ -292,13 +292,25 @@ func (s *Store) Compact() error {
 		return err
 	}
 
+	// Windows cannot rename over a file that is still open, so close both
+	// handles first, swap, then reopen the live volume.
+	_ = cf.Close()
+	_ = s.file.Close()
+
 	if err := os.Rename(compactPath, s.volPath); err != nil {
-		_ = cf.Close()
+		// Swap failed: reopen the original volume so the store keeps working.
+		if f, openErr := os.OpenFile(s.volPath, os.O_RDWR, 0o644); openErr == nil {
+			s.file = f
+		}
+		_ = os.Remove(compactPath)
 		return err
 	}
 
-	_ = s.file.Close()
-	s.file = cf
+	f, err := os.OpenFile(s.volPath, os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	s.file = f
 	s.index = newIndex
 	s.writeOffset = newOffset
 	s.totalBytes = newOffset
