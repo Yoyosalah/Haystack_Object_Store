@@ -1,0 +1,166 @@
+services:
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: proxy
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      app:
+        condition: service_healthy
+      cache1:
+        condition: service_healthy
+    networks:
+      - haystack_net
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: ./app
+    container_name: app
+    environment:
+      - DB_URL=postgres://haystack:haystack@directory:5432/haystack
+      - CACHE_URL=http://cache1:8000
+      - STORE_URLS=http://store1:8080,http://store2:8080
+      - DIR_REDIS_URL=redis://redis:6379/1
+    depends_on:
+      directory:
+        condition: service_healthy
+      store1:
+        condition: service_healthy
+      store2:
+        condition: service_healthy
+      cache1:
+        condition: service_healthy
+    networks:
+      - haystack_net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: valkey/valkey:7.2-alpine
+    container_name: redis
+    command: valkey-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks:
+      - haystack_net
+    mem_limit: 320m
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  cache1:
+    build: ./cache
+    container_name: cache1
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - STORE_URLS=http://store1:8080,http://store2:8080
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - haystack_net
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  directory:
+    image: postgres:16-alpine
+    container_name: directory
+    environment:
+      - POSTGRES_USER=haystack
+      - POSTGRES_PASSWORD=haystack
+      - POSTGRES_DB=haystack
+    command: postgres -c shared_buffers=128MB -c max_connections=100
+    volumes:
+      - dir_data:/var/lib/postgresql/data
+    networks:
+      - haystack_net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U haystack"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  store1:
+    build: ./store
+    container_name: store1
+    environment:
+      - PORT=8080
+      - DATA_DIR=/data
+    volumes:
+      - store1_data:/data
+    networks:
+      - haystack_net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  store2:
+    build: ./store
+    container_name: store2
+    environment:
+      - PORT=8080
+      - DATA_DIR=/data
+    volumes:
+      - store2_data:/data
+    networks:
+      - haystack_net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks:
+      - haystack_net
+    mem_limit: 256m
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    depends_on:
+      - prometheus
+    networks:
+      - haystack_net
+    mem_limit: 384m
+
+networks:
+  haystack_net:
+    name: haystack_net
+    driver: bridge
+
+volumes:
+  dir_data:
+  store1_data:
+  store2_data:
